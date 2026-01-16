@@ -1,345 +1,300 @@
--- Conflate Overture speed data to network
+-- Conflate PennDOT and NJDOT speed data to model network
+-- Approach: Point-based conflation with overlap percentage matching
+-- Uses EPSG:26918 (UTM 18N) for all spatial operations (meters)
+-- Based on DVRPC CMP model conflation methodology
 
 -- Create schema for conflation work
 CREATE SCHEMA IF NOT EXISTS conflation;
 
--- Extract speed from Overture JSON and calculate bearing
-DROP VIEW IF EXISTS conflation.overture_speeds CASCADE;
-CREATE VIEW conflation.overture_speeds AS
-WITH speed_extract AS (
-  SELECT
-    id,
-    class,
-    -- Extract speed limit value using regex (more robust than JSON parsing)
-    -- Looking for pattern: 'value': <number>
-    CASE
-      WHEN speed_limits IS NOT NULL
-        AND speed_limits != '[]'
-        AND speed_limits ~ '''value'':\s*\d+' THEN
-        (regexp_match(speed_limits, '''value'':\s*(\d+)'))[1]::numeric
-      ELSE NULL
-    END as max_speed_mph,
-    geometry as geom
-  FROM overture_roads
-  WHERE speed_limits IS NOT NULL
-    AND speed_limits != '[]'
-    AND speed_limits ~ '''value'':\s*\d+'
+-- ============================================================================
+-- MODEL NETWORK - CREATE POINT ARRAY
+-- ============================================================================
+
+-- Create points every 4 meters along model network segments
+-- Using UTM 18N (EPSG:26918) for accurate meter-based calculations
+DROP MATERIALIZED VIEW IF EXISTS conflation.model_pts CASCADE;
+CREATE MATERIALIZED VIEW conflation.model_pts AS
+WITH transformed AS (
+  SELECT gid, no, ST_Transform(ST_LineMerge((ST_Dump(geom)).geom), 26918) as geom_utm
+  FROM model_network
 )
 SELECT
-  id,
-  class,
-  max_speed_mph,
-  degrees(ST_Azimuth(ST_StartPoint(geom), ST_EndPoint(geom))) as bearing,
-  CASE
-    WHEN degrees(ST_Azimuth(ST_StartPoint(geom), ST_EndPoint(geom))) >= 315
-      OR degrees(ST_Azimuth(ST_StartPoint(geom), ST_EndPoint(geom))) <= 45 THEN 'N'
-    WHEN degrees(ST_Azimuth(ST_StartPoint(geom), ST_EndPoint(geom))) >= 45
-      AND degrees(ST_Azimuth(ST_StartPoint(geom), ST_EndPoint(geom))) <= 135 THEN 'E'
-    WHEN degrees(ST_Azimuth(ST_StartPoint(geom), ST_EndPoint(geom))) >= 135
-      AND degrees(ST_Azimuth(ST_StartPoint(geom), ST_EndPoint(geom))) <= 225 THEN 'S'
-    WHEN degrees(ST_Azimuth(ST_StartPoint(geom), ST_EndPoint(geom))) >= 225
-      AND degrees(ST_Azimuth(ST_StartPoint(geom), ST_EndPoint(geom))) <= 315 THEN 'W'
-  END as dir,
-  geom
-FROM speed_extract
-WHERE max_speed_mph IS NOT NULL;
-
--- Split Overture segments at connector points for better curve matching
-DROP VIEW IF EXISTS conflation.overture_speeds_split CASCADE;
-CREATE VIEW conflation.overture_speeds_split AS
-WITH speed_extract AS (
-  SELECT
-    id,
-    class,
-    CASE
-      WHEN speed_limits IS NOT NULL
-        AND speed_limits != '[]'
-        AND speed_limits ~ '''value'':\s*\d+' THEN
-        (regexp_match(speed_limits, '''value'':\s*(\d+)'))[1]::numeric
-      ELSE NULL
-    END as max_speed_mph,
-    connectors,
-    geometry as geom
-  FROM overture_roads
-  WHERE speed_limits IS NOT NULL
-    AND speed_limits != '[]'
-    AND speed_limits ~ '''value'':\s*\d+'
-    AND connectors IS NOT NULL
-    AND connectors != '[]'
-),
-connector_positions AS (
-  SELECT
-    id,
-    class,
-    max_speed_mph,
-    geom,
-    -- Parse connector positions from the text array format
-    -- Format: [{'connector_id': 'xxx', 'at': 0.0} ...]
-    regexp_matches(connectors, '''at'':\s*([0-9.]+)', 'g') as position_match,
-    row_number() OVER (PARTITION BY id ORDER BY connectors) as rn
-  FROM speed_extract
-),
-positions_expanded AS (
-  SELECT
-    id,
-    class,
-    max_speed_mph,
-    geom,
-    position_match[1]::float as at_position,
-    row_number() OVER (PARTITION BY id ORDER BY position_match[1]::float) as position_order
-  FROM connector_positions
-),
-segments_to_split AS (
-  SELECT
-    p1.id,
-    p1.class,
-    p1.max_speed_mph,
-    p1.geom,
-    p1.at_position as start_pos,
-    p2.at_position as end_pos,
-    p1.position_order
-  FROM positions_expanded p1
-  LEFT JOIN positions_expanded p2
-    ON p1.id = p2.id
-    AND p2.position_order = p1.position_order + 1
-  WHERE p2.at_position IS NOT NULL  -- Only keep pairs
-)
-SELECT
-  id || '_' || position_order as segment_id,
-  id as original_id,
-  class,
-  max_speed_mph,
-  ST_LineSubstring(geom, start_pos, end_pos) as geom,
-  degrees(ST_Azimuth(
-    ST_StartPoint(ST_LineSubstring(geom, start_pos, end_pos)),
-    ST_EndPoint(ST_LineSubstring(geom, start_pos, end_pos))
-  )) as bearing,
-  CASE
-    WHEN degrees(ST_Azimuth(
-      ST_StartPoint(ST_LineSubstring(geom, start_pos, end_pos)),
-      ST_EndPoint(ST_LineSubstring(geom, start_pos, end_pos))
-    )) >= 315
-      OR degrees(ST_Azimuth(
-        ST_StartPoint(ST_LineSubstring(geom, start_pos, end_pos)),
-        ST_EndPoint(ST_LineSubstring(geom, start_pos, end_pos))
-      )) <= 45 THEN 'N'
-    WHEN degrees(ST_Azimuth(
-      ST_StartPoint(ST_LineSubstring(geom, start_pos, end_pos)),
-      ST_EndPoint(ST_LineSubstring(geom, start_pos, end_pos))
-    )) >= 45
-      AND degrees(ST_Azimuth(
-        ST_StartPoint(ST_LineSubstring(geom, start_pos, end_pos)),
-        ST_EndPoint(ST_LineSubstring(geom, start_pos, end_pos))
-      )) <= 135 THEN 'E'
-    WHEN degrees(ST_Azimuth(
-      ST_StartPoint(ST_LineSubstring(geom, start_pos, end_pos)),
-      ST_EndPoint(ST_LineSubstring(geom, start_pos, end_pos))
-    )) >= 135
-      AND degrees(ST_Azimuth(
-        ST_StartPoint(ST_LineSubstring(geom, start_pos, end_pos)),
-        ST_EndPoint(ST_LineSubstring(geom, start_pos, end_pos))
-      )) <= 225 THEN 'S'
-    WHEN degrees(ST_Azimuth(
-      ST_StartPoint(ST_LineSubstring(geom, start_pos, end_pos)),
-      ST_EndPoint(ST_LineSubstring(geom, start_pos, end_pos))
-    )) >= 225
-      AND degrees(ST_Azimuth(
-        ST_StartPoint(ST_LineSubstring(geom, start_pos, end_pos)),
-        ST_EndPoint(ST_LineSubstring(geom, start_pos, end_pos))
-      )) <= 315 THEN 'W'
-  END as dir
-FROM segments_to_split
-WHERE ST_Length(ST_LineSubstring(geom, start_pos, end_pos)) > 0;  -- Skip zero-length segments
-
--- Combine split segments with non-split segments
-DROP VIEW IF EXISTS conflation.overture_speeds_combined CASCADE;
-CREATE VIEW conflation.overture_speeds_combined AS
--- Split segments (where connectors exist)
-SELECT
-  segment_id as id,
-  original_id,
-  class,
-  max_speed_mph,
-  bearing,
-  dir,
-  geom
-FROM conflation.overture_speeds_split
-UNION ALL
--- Original segments (where no connectors or single segment roads)
-SELECT
-  id,
-  id as original_id,
-  class,
-  max_speed_mph,
-  bearing,
-  dir,
-  geom
-FROM conflation.overture_speeds
-WHERE id NOT IN (SELECT DISTINCT original_id FROM conflation.overture_speeds_split);
-
--- Calculate bearing for model network segments
-DROP VIEW IF EXISTS conflation.model_segs CASCADE;
-CREATE VIEW conflation.model_segs AS
-SELECT
-  gid,
+  row_number() OVER (ORDER BY gid, n) as pt_id,
+  gid as model_id,
   no,
-  degrees(ST_Azimuth(ST_StartPoint(geom), ST_EndPoint(geom))) as bearing,
-  CASE
-    WHEN degrees(ST_Azimuth(ST_StartPoint(geom), ST_EndPoint(geom))) >= 315
-      OR degrees(ST_Azimuth(ST_StartPoint(geom), ST_EndPoint(geom))) <= 45 THEN 'N'
-    WHEN degrees(ST_Azimuth(ST_StartPoint(geom), ST_EndPoint(geom))) >= 45
-      AND degrees(ST_Azimuth(ST_StartPoint(geom), ST_EndPoint(geom))) <= 135 THEN 'E'
-    WHEN degrees(ST_Azimuth(ST_StartPoint(geom), ST_EndPoint(geom))) >= 135
-      AND degrees(ST_Azimuth(ST_StartPoint(geom), ST_EndPoint(geom))) <= 225 THEN 'S'
-    WHEN degrees(ST_Azimuth(ST_StartPoint(geom), ST_EndPoint(geom))) >= 225
-      AND degrees(ST_Azimuth(ST_StartPoint(geom), ST_EndPoint(geom))) <= 315 THEN 'W'
-  END as dir,
-  geom
-FROM model_network;
+  n as pt_seq,
+  ST_LineInterpolatePoint(geom_utm, LEAST(n * (4.0 / NULLIF(ST_Length(geom_utm), 0)), 1.0)) as geom
+FROM transformed
+CROSS JOIN LATERAL generate_series(0, CEIL(ST_Length(geom_utm) / 4.0)::int) as n
+WHERE ST_Length(geom_utm) > 0;
 
--- Create points every 4 meters along Overture segments (using split segments)
-DROP MATERIALIZED VIEW IF EXISTS conflation.overture_pts CASCADE;
-CREATE MATERIALIZED VIEW conflation.overture_pts AS
-SELECT
-  row_number() OVER (ORDER BY id) as num,
-  n,
-  id,
-  original_id,
-  class,
-  max_speed_mph,
-  bearing,
-  dir,
-  ST_LineInterpolatePoint(
-    ST_LineMerge((ST_Dump(geom)).geom),
-    LEAST(n * (4 / ST_Length(ST_Transform(geom, 3857))), 1.0)
-  )::GEOMETRY(Point, 4326) as geom
-FROM conflation.overture_speeds_combined
-CROSS JOIN generate_series(0, CEIL(ST_Length(ST_Transform(geom, 3857)) / 4)::int) as n;
+CREATE INDEX idx_model_pts_geom ON conflation.model_pts USING GIST (geom);
+CREATE INDEX idx_model_pts_model_id ON conflation.model_pts (model_id);
 
-CREATE INDEX idx_overture_pts ON conflation.overture_pts USING GIST (geom);
+-- ============================================================================
+-- PENNDOT SPEED DATA - CREATE POINT ARRAY
+-- ============================================================================
 
--- Match Overture points to model segments within 10 meters and check direction
-DROP VIEW IF EXISTS conflation.overture_pt_to_model CASCADE;
-CREATE VIEW conflation.overture_pt_to_model AS
-WITH matches AS (
-  SELECT
-    a.id as overture_id,
-    a.original_id as overture_original_id,
-    a.num,
-    a.class,
-    a.max_speed_mph,
-    a.dir as odir,
-    a.bearing as obearing,
-    b.gid as model_gid,
-    b.dir as bdir,
-    b.bearing as bbearing,
-    ST_Distance(ST_Transform(a.geom, 3857), ST_Transform(b.geom, 3857)) as dist_meters,
-    a.geom
-  FROM conflation.overture_pts a,
-       conflation.model_segs b
-  WHERE ST_DWithin(a.geom, b.geom, 0.0001)  -- roughly 10 meters in degrees at this latitude
-  ORDER BY a.id, ST_Distance(a.geom, b.geom)
+-- Create points every 4 meters along PennDOT segments
+DROP MATERIALIZED VIEW IF EXISTS conflation.penndot_pts CASCADE;
+CREATE MATERIALIZED VIEW conflation.penndot_pts AS
+WITH transformed AS (
+  SELECT "OBJECTID", "SPEED_LIMIT",
+         ST_Transform(ST_LineMerge((ST_Dump(geometry)).geom), 26918) as geom_utm
+  FROM penndot_roads
+  WHERE "SPEED_LIMIT" IS NOT NULL AND "SPEED_LIMIT" > 0
 )
 SELECT
-  *,
-  -- Match bearing +/- 20 degrees in EITHER direction (same or opposite)
-  -- This handles model network having paired segments (one for each direction)
-  -- while Overture has single centerline segments
-  CASE
-    -- Same direction: within 20 degrees
-    WHEN ABS(bbearing - obearing) <= 20
-      OR ABS(bbearing - obearing) >= 340 THEN 1
-    -- Opposite direction: within 20 degrees of opposite bearing (obearing + 180)
-    WHEN ABS(bbearing - MOD((obearing + 180)::numeric, 360)) <= 20
-      OR ABS(bbearing - MOD((obearing + 180)::numeric, 360)) >= 340 THEN 1
-    ELSE 0
-  END as match
-FROM matches;
+  row_number() OVER (ORDER BY "OBJECTID", n) as pt_id,
+  "OBJECTID" as penndot_id,
+  "SPEED_LIMIT" as speed_mph,
+  n as pt_seq,
+  ST_LineInterpolatePoint(geom_utm, LEAST(n * (4.0 / NULLIF(ST_Length(geom_utm), 0)), 1.0)) as geom
+FROM transformed
+CROSS JOIN LATERAL generate_series(0, CEIL(ST_Length(geom_utm) / 4.0)::int) as n
+WHERE ST_Length(geom_utm) > 0;
 
--- Count Overture points that match each model segment
-DROP VIEW IF EXISTS conflation.point_count CASCADE;
-CREATE VIEW conflation.point_count AS
+CREATE INDEX idx_penndot_pts_geom ON conflation.penndot_pts USING GIST (geom);
+CREATE INDEX idx_penndot_pts_penndot_id ON conflation.penndot_pts (penndot_id);
+
+-- ============================================================================
+-- NJDOT SPEED DATA - CREATE POINT ARRAY
+-- ============================================================================
+
+-- Create points every 4 meters along NJDOT speed geometries
+-- NOTE: Requires njdot_speed_geometries materialized view (run njdot_speed_to_geometry.sql first)
+DROP MATERIALIZED VIEW IF EXISTS conflation.njdot_pts CASCADE;
+CREATE MATERIALIZED VIEW conflation.njdot_pts AS
+WITH transformed AS (
+  SELECT gid, sri, road_sri, speed_limit, route_segment,
+         ST_Transform(ST_LineMerge((ST_Dump(geom)).geom), 26918) as geom_utm
+  FROM njdot_speed_geometries
+  WHERE speed_limit IS NOT NULL AND speed_limit > 0
+)
 SELECT
-  model_gid,
-  overture_id,
-  class,
-  max_speed_mph,
-  COUNT(*) as pnt_count,
-  odir,
-  obearing,
-  bdir,
-  bbearing,
-  match
-FROM conflation.overture_pt_to_model
-WHERE match > 0
-GROUP BY model_gid, overture_id, class, max_speed_mph,
-         odir, obearing, bdir, bbearing, match;
+  row_number() OVER (ORDER BY gid, n) as pt_id,
+  gid as njdot_id,
+  sri,
+  road_sri,
+  speed_limit as speed_mph,
+  route_segment,
+  n as pt_seq,
+  ST_LineInterpolatePoint(geom_utm, LEAST(n * (4.0 / NULLIF(ST_Length(geom_utm), 0)), 1.0)) as geom
+FROM transformed
+CROSS JOIN LATERAL generate_series(0, CEIL(ST_Length(geom_utm) / 4.0)::int) as n
+WHERE ST_Length(geom_utm) > 0;
 
--- Count total Overture points per segment
-DROP VIEW IF EXISTS conflation.total_point_count CASCADE;
-CREATE VIEW conflation.total_point_count AS
+CREATE INDEX idx_njdot_pts_geom ON conflation.njdot_pts USING GIST (geom);
+CREATE INDEX idx_njdot_pts_njdot_id ON conflation.njdot_pts (njdot_id);
+
+-- ============================================================================
+-- POINT MATCHING - Model Points to Speed Data Points
+-- ============================================================================
+
+-- Match model points to NJDOT points within 15 meters
+-- All geometries are in EPSG:26918 (meters), so ST_DWithin uses meters directly
+DROP MATERIALIZED VIEW IF EXISTS conflation.model_to_njdot_pt_match CASCADE;
+CREATE MATERIALIZED VIEW conflation.model_to_njdot_pt_match AS
+SELECT DISTINCT ON (m.pt_id)
+  m.pt_id as model_pt_id,
+  m.model_id,
+  n.njdot_id,
+  n.speed_mph,
+  n.sri,
+  n.route_segment,
+  ST_Distance(m.geom, n.geom) as distance_m
+FROM conflation.model_pts m
+JOIN conflation.njdot_pts n
+  ON ST_DWithin(m.geom, n.geom, 15)
+ORDER BY m.pt_id, ST_Distance(m.geom, n.geom);
+
+CREATE INDEX idx_model_njdot_match_model_id ON conflation.model_to_njdot_pt_match (model_id);
+
+-- Match model points to PennDOT points within 15 meters
+DROP MATERIALIZED VIEW IF EXISTS conflation.model_to_penndot_pt_match CASCADE;
+CREATE MATERIALIZED VIEW conflation.model_to_penndot_pt_match AS
+SELECT DISTINCT ON (m.pt_id)
+  m.pt_id as model_pt_id,
+  m.model_id,
+  p.penndot_id,
+  p.speed_mph,
+  ST_Distance(m.geom, p.geom) as distance_m
+FROM conflation.model_pts m
+JOIN conflation.penndot_pts p
+  ON ST_DWithin(m.geom, p.geom, 15)
+ORDER BY m.pt_id, ST_Distance(m.geom, p.geom);
+
+CREATE INDEX idx_model_penndot_match_model_id ON conflation.model_to_penndot_pt_match (model_id);
+
+-- ============================================================================
+-- AGGREGATE MATCHES - Count points and calculate overlap percentage
+-- ============================================================================
+
+-- Count total points per model segment
+DROP VIEW IF EXISTS conflation.model_total_pts CASCADE;
+CREATE VIEW conflation.model_total_pts AS
 SELECT
-  overture_id,
-  COUNT(*) as total_point_count
-FROM conflation.overture_pt_to_model
-WHERE match > 0
-GROUP BY overture_id;
+  model_id,
+  COUNT(*) as total_pts
+FROM conflation.model_pts
+GROUP BY model_id;
 
--- Find best matching Overture segment for each model segment
-DROP VIEW IF EXISTS conflation.most_occurring CASCADE;
-CREATE VIEW conflation.most_occurring AS
-SELECT DISTINCT ON (a.model_gid)
-  a.model_gid,
-  a.pnt_count,
-  b.total_point_count,
-  ROUND(((a.pnt_count::numeric / b.total_point_count::numeric) * 100), 0) as pct_match,
-  a.overture_id,
-  a.class as overture_class,
-  a.max_speed_mph,
-  a.bdir,
-  a.bbearing,
-  a.odir,
-  a.obearing,
-  a.match
-FROM conflation.point_count a
-LEFT JOIN conflation.total_point_count b ON (a.overture_id = b.overture_id)
-ORDER BY a.model_gid, a.pnt_count DESC;
+-- Count NJDOT matches per model segment and speed source, find best match
+DROP VIEW IF EXISTS conflation.njdot_match_counts CASCADE;
+CREATE VIEW conflation.njdot_match_counts AS
+SELECT
+  model_id,
+  njdot_id,
+  speed_mph,
+  sri,
+  route_segment,
+  COUNT(*) as matched_pts,
+  ROUND(AVG(distance_m)::numeric, 2) as avg_distance_m
+FROM conflation.model_to_njdot_pt_match
+GROUP BY model_id, njdot_id, speed_mph, sri, route_segment;
 
--- Final output - model network with speed data
+-- Find best NJDOT match per model segment (most overlapping points)
+DROP VIEW IF EXISTS conflation.njdot_best_match CASCADE;
+CREATE VIEW conflation.njdot_best_match AS
+SELECT DISTINCT ON (nc.model_id)
+  nc.model_id,
+  nc.njdot_id,
+  nc.speed_mph,
+  nc.sri,
+  nc.route_segment,
+  nc.matched_pts,
+  tp.total_pts,
+  ROUND((nc.matched_pts::numeric / tp.total_pts::numeric) * 100, 1) as pct_match,
+  nc.avg_distance_m
+FROM conflation.njdot_match_counts nc
+JOIN conflation.model_total_pts tp ON nc.model_id = tp.model_id
+ORDER BY nc.model_id, nc.matched_pts DESC;
+
+-- Count PennDOT matches per model segment and speed source, find best match
+DROP VIEW IF EXISTS conflation.penndot_match_counts CASCADE;
+CREATE VIEW conflation.penndot_match_counts AS
+SELECT
+  model_id,
+  penndot_id,
+  speed_mph,
+  COUNT(*) as matched_pts,
+  ROUND(AVG(distance_m)::numeric, 2) as avg_distance_m
+FROM conflation.model_to_penndot_pt_match
+GROUP BY model_id, penndot_id, speed_mph;
+
+-- Find best PennDOT match per model segment (most overlapping points)
+DROP VIEW IF EXISTS conflation.penndot_best_match CASCADE;
+CREATE VIEW conflation.penndot_best_match AS
+SELECT DISTINCT ON (pc.model_id)
+  pc.model_id,
+  pc.penndot_id,
+  pc.speed_mph,
+  pc.matched_pts,
+  tp.total_pts,
+  ROUND((pc.matched_pts::numeric / tp.total_pts::numeric) * 100, 1) as pct_match,
+  pc.avg_distance_m
+FROM conflation.penndot_match_counts pc
+JOIN conflation.model_total_pts tp ON pc.model_id = tp.model_id
+ORDER BY pc.model_id, pc.matched_pts DESC;
+
+-- ============================================================================
+-- COMBINE MATCHES - Priority: NJDOT > PennDOT
+-- ============================================================================
+
 DROP TABLE IF EXISTS conflation.model_with_speed CASCADE;
 CREATE TABLE conflation.model_with_speed AS
-SELECT DISTINCT ON (a.gid)
-  a.gid,
-  a.no,
-  a.geom,
-  b.overture_id,
-  b.overture_class,
-  b.max_speed_mph,
-  b.pnt_count,
-  b.total_point_count,
-  b.pct_match,
-  ROUND((ST_Length(ST_Transform(a.geom, 3857)) / 4)::numeric, 0) as total_possible_pnts,
-  ROUND(((b.total_point_count / (ST_Length(ST_Transform(a.geom, 3857)) / 4)) * 100)::numeric, 0) as possible_coverage,
-  b.bdir,
-  b.bbearing,
-  b.odir,
-  b.obearing,
-  b.match
-FROM model_network a
-LEFT JOIN conflation.most_occurring b ON a.gid = b.model_gid;
+SELECT
+  m.gid as model_id,
+  m.no,
+  m.geom,
+  COALESCE(nj.speed_mph, pa.speed_mph) as speed_mph,
+  CASE
+    WHEN nj.speed_mph IS NOT NULL THEN 'njdot'
+    WHEN pa.speed_mph IS NOT NULL THEN 'penndot'
+    ELSE NULL
+  END as source,
+  COALESCE(nj.njdot_id::text, pa.penndot_id::text) as source_id,
+  COALESCE(nj.matched_pts, pa.matched_pts) as matched_pts,
+  COALESCE(nj.total_pts, pa.total_pts) as total_pts,
+  COALESCE(nj.pct_match, pa.pct_match) as pct_match,
+  COALESCE(nj.avg_distance_m, pa.avg_distance_m) as avg_distance_m,
+  nj.sri as njdot_sri,
+  nj.route_segment as njdot_route_segment
+FROM model_network m
+LEFT JOIN conflation.njdot_best_match nj ON m.gid = nj.model_id
+LEFT JOIN conflation.penndot_best_match pa ON m.gid = pa.model_id;
+
+-- ============================================================================
+-- OUTPUT SCHEMA
+-- ============================================================================
 
 CREATE SCHEMA IF NOT EXISTS output;
 
--- Final production table - all model network fields + quality filtered speed data
+-- Final production table - all model network fields + speed data with match quality metrics
 DROP TABLE IF EXISTS output.model_network_with_speed CASCADE;
 CREATE TABLE output.model_network_with_speed AS
 SELECT
   a.*,
-  b.max_speed_mph as posted_speed
+  b.speed_mph as posted_speed,
+  b.source as speed_source,
+  b.source_id,
+  b.matched_pts,
+  b.total_pts,
+  b.pct_match,
+  b.avg_distance_m as speed_match_distance,
+  b.njdot_sri,
+  b.njdot_route_segment
 FROM model_network a
 LEFT JOIN conflation.model_with_speed b
-  ON a.gid = b.gid
-  AND b.pct_match >= 25;  -- Only include quality matches (25%+ point match)
+  ON a.gid = b.model_id;
 
 -- Create spatial index
 CREATE INDEX model_network_with_speed_geom_idx ON output.model_network_with_speed USING GIST (geom);
+
+-- Summary statistics
+SELECT 'Speed Data Conflation Summary' as summary;
+
+SELECT
+  COALESCE(speed_source, 'no_match') as speed_source,
+  COUNT(*) as segment_count,
+  ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER (), 1) as percentage,
+  ROUND(AVG(posted_speed)::numeric, 1) as avg_speed_mph,
+  ROUND(AVG(pct_match)::numeric, 1) as avg_pct_match,
+  ROUND(AVG(speed_match_distance)::numeric, 1) as avg_distance_m
+FROM output.model_network_with_speed
+GROUP BY speed_source
+ORDER BY
+  CASE speed_source
+    WHEN 'njdot' THEN 1
+    WHEN 'penndot' THEN 2
+    WHEN 'no_match' THEN 3
+  END;
+
+-- Match quality distribution
+SELECT 'Match Quality Distribution (by % overlap)' as summary;
+
+SELECT
+  speed_source,
+  CASE
+    WHEN pct_match >= 80 THEN '80-100% (excellent)'
+    WHEN pct_match >= 50 THEN '50-79% (good)'
+    WHEN pct_match >= 25 THEN '25-49% (fair)'
+    ELSE '0-24% (poor)'
+  END as match_quality,
+  COUNT(*) as segment_count
+FROM output.model_network_with_speed
+WHERE speed_source IS NOT NULL
+GROUP BY speed_source,
+  CASE
+    WHEN pct_match >= 80 THEN '80-100% (excellent)'
+    WHEN pct_match >= 50 THEN '50-79% (good)'
+    WHEN pct_match >= 25 THEN '25-49% (fair)'
+    ELSE '0-24% (poor)'
+  END
+ORDER BY speed_source,
+  CASE
+    WHEN pct_match >= 80 THEN 1
+    WHEN pct_match >= 50 THEN 2
+    WHEN pct_match >= 25 THEN 3
+    ELSE 4
+  END;

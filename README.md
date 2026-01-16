@@ -1,16 +1,18 @@
 # Level of Traffic Stress (LTS) Calculation
 
-This project calculates Level of Traffic Stress (LTS) scores on the DVRPC model network.  It also includes a component with conflating speed data from Overture Maps to help with more accurate scoring.
+This project calculates Level of Traffic Stress (LTS) scores on the DVRPC model network. It includes a component for conflating speed data from PennDOT and NJDOT to help with more accurate scoring.
 
 ## Overview
 
 The workflow:
 1. Sets up a PostgreSQL/PostGIS database
-2. Loads Overture Maps transportation segment data
-3. Loads DVRPC model network shapefile
-4. Conflates speed data from Overture to model network
-5. Calculates LTS scores (1-4)
-6. Cleans up temporary files
+2. Loads PennDOT speed limit data (auto-downloaded)
+3. Loads NJDOT road network with M values (auto-downloaded)
+4. Loads NJDOT speed data (manual CSV from input folder)
+5. Loads DVRPC model network shapefile
+6. Conflates speed data from PennDOT and NJDOT to model network
+7. Calculates LTS scores (1-4)
+8. Cleans up temporary files
 
 ## Prerequisites
 
@@ -34,20 +36,16 @@ POSTGRES_USER=postgres
 POSTGRES_PASSWORD=your_password
 POSTGRES_DB=lts
 
-# Overture Maps Configuration
-OVERTURE_VERSION=2025-11-19.0
-
-# Overture Maps download bounding box (west, south, east, north)
-BBOX_WEST=-76.210785
-BBOX_SOUTH=39.478606
-BBOX_EAST=-73.885803
-BBOX_NORTH=40.601963
-
 # Model Network Shapefile (without .shp extension)
-BIKE_NETWORK_SHAPEFILE=input/bike_network_dec1_2025_link
+NETWORK_SHAPEFILE=input/bike_network_dec1_2025_link
 ```
 
 3. Place your model network shapefile in the `input/` directory and update `NETWORK_SHAPEFILE` in `.env`
+
+4. Download NJDOT speed data:
+   - Visit https://njsld.org/NJDOT/SLD/DataBrowser/Speed
+   - Click the Export button to download as CSV
+   - Save the file as `input/Speed.csv`
 
 ### Required Model Network Shapefile Fields
 
@@ -73,9 +71,9 @@ python3 run.py
 Final table: `output.model_network_with_lts`
 
 Contains all original bike network fields plus:
-- `speed_mph`: Speed limit (from Overture or original data)
-- `posted_speed`: Speed from Overture conflation (if available)
-- `lts`: Level of Traffic Stress score (1-4, or -1/-2 for special cases)
+- `vehiclespeed`: Speed limit (from PennDOT or original data)
+- `final_speed_source`: Source of speed data (penndot or original)
+- `lts`: Level of Traffic Stress score (1-4)
 
 ## Files
 
@@ -97,10 +95,3 @@ The `bike_fac~1` field should use these codes:
 - `5` - Signed Bike Route
 - `6` - Protected Bike Lane
 - `9` - Opposite direction of one-way street
-
-## Notes
-
-- The overture_roads.geojson file (1.7GB) is automatically removed after loading to save space
-- Speed data is preferentially taken from Overture Maps, falling back to original `vcur_prt~2` field
-- The conflation uses spatial matching with 10m buffer and bearing alignment (±20°)
-

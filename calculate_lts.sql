@@ -12,7 +12,7 @@ DROP VIEW IF EXISTS output.model_network_with_parsed_speed CASCADE;
 CREATE VIEW output.model_network_with_parsed_speed AS
 SELECT
   *,
-  -- Combine posted_speed with parsed vcur_prt~2 as fallback
+  -- Combine posted_speed with parsed vcur_prt~2 as fallback (priority: NJDOT > PennDOT > Original)
   COALESCE(
     posted_speed,
     -- Parse speed from vcur_prt~2 field (format: "25mph" or "25")
@@ -21,7 +21,13 @@ SELECT
         (regexp_match("vcur_prt~2", '(\d+)'))[1]::numeric
       ELSE NULL
     END
-  ) as speed_mph
+  ) as speed_mph,
+  -- Track actual source used (NJDOT > PennDOT > Original)
+  CASE
+    WHEN posted_speed IS NOT NULL THEN speed_source
+    WHEN "vcur_prt~2" IS NOT NULL THEN 'original'
+    ELSE NULL
+  END as final_speed_source
 FROM output.model_network_with_speed;
 
 -- Calculate LTS using the exact lookup table methodology
@@ -40,6 +46,8 @@ WITH lts_calc AS (
     "county_c~3" as county_code,
     numlanes+"reversel~4" as totnumlanes,
     speed_mph as vehiclespeed,
+    numlanes,
+    final_speed_source,
     -- First, determine the row index based on lanes, speed, and link type
     -- Residential roads (typeno 72 or 79) with 1-2 lanes use residential_index
     -- All others use road_index
@@ -108,6 +116,8 @@ SELECT
   county_code,
   totnumlanes,
   vehiclespeed,
+  numlanes,
+  final_speed_source,
   -- Third, lookup LTS from StressLevels matrix
   -- StressLevels[row_index][col_index]
   CASE
@@ -247,27 +257,18 @@ SELECT
   END as description,
   COUNT(*) as segment_count,
   ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER (), 1) as percentage,
-  ROUND(AVG(speed_mph), 1) as avg_speed_mph,
+  ROUND(AVG(vehiclespeed), 1) as avg_speed_mph,
   ROUND(AVG(numlanes), 1) as avg_lanes
 FROM output.model_network_with_lts
 GROUP BY lts
 ORDER BY lts;
 
-SELECT 'Speed Data Source' as source;
+SELECT 'Speed Data Source (Priority: NJDOT > PennDOT > Original)' as source;
 
 SELECT
-  CASE
-    WHEN posted_speed IS NOT NULL THEN 'posted_speed (Overture)'
-    WHEN "vcur_prt~2" IS NOT NULL THEN 'vcur_prt~2 (Original)'
-    ELSE 'No speed data'
-  END as speed_source,
+  COALESCE(final_speed_source, 'No speed data') as speed_source,
   COUNT(*) as count,
   ROUND(COUNT(*) * 100.0 / SUM(COUNT(*)) OVER (), 1) as percentage
 FROM output.model_network_with_lts
-GROUP BY
-  CASE
-    WHEN posted_speed IS NOT NULL THEN 'posted_speed (Overture)'
-    WHEN "vcur_prt~2" IS NOT NULL THEN 'vcur_prt~2 (Original)'
-    ELSE 'No speed data'
-  END
+GROUP BY final_speed_source
 ORDER BY count DESC;

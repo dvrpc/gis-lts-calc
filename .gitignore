@@ -11,3 +11,4 @@ venv/
 *.prj
 *.cpg
 *.ctf
+*.csv
