@@ -3,7 +3,7 @@
 
 -- This methodology uses lookup tables based on:
 -- 1. Number of lanes (numlanes)
--- 2. Speed limit (posted_speed or vcur_prt~2)
+-- 2. Speed limit (DOT posted_speed or vcur_prt~2)
 -- 3. Link type (typeno) - residential (72, 79) vs other
 -- 4. Bike facility type (bike_fac~1)
 
@@ -12,20 +12,31 @@ DROP VIEW IF EXISTS output.model_network_with_parsed_speed CASCADE;
 CREATE VIEW output.model_network_with_parsed_speed AS
 SELECT
   *,
-  -- Combine posted_speed with parsed vcur_prt~2 as fallback (priority: NJDOT > PennDOT > Original)
-  COALESCE(
-    posted_speed,
-    -- Parse speed from vcur_prt~2 field (format: "25mph" or "25")
-    CASE
-      WHEN "vcur_prt~2" IS NOT NULL THEN
-        (regexp_match("vcur_prt~2", '(\d+)'))[1]::numeric
-      ELSE NULL
-    END
-  ) as speed_mph,
-  -- Track actual source used (NJDOT > PennDOT > Original)
+  -- Parse model speed from vcur_prt~2 field (format: "25mph" or "25")
   CASE
+    WHEN "vcur_prt~2" IS NOT NULL THEN
+      (regexp_match("vcur_prt~2", '(\d+)'))[1]::numeric
+    ELSE NULL
+  END as model_speed_mph,
+  -- When both speeds available: use DOT speed if model speed is lower, otherwise use model speed
+  -- When only one available: use that one
+  CASE
+    WHEN posted_speed IS NOT NULL AND "vcur_prt~2" IS NOT NULL THEN
+      GREATEST(posted_speed, (regexp_match("vcur_prt~2", '(\d+)'))[1]::numeric)
+    WHEN posted_speed IS NOT NULL THEN posted_speed
+    WHEN "vcur_prt~2" IS NOT NULL THEN (regexp_match("vcur_prt~2", '(\d+)'))[1]::numeric
+    ELSE NULL
+  END as speed_mph,
+  -- Track actual source used
+  CASE
+    WHEN posted_speed IS NOT NULL AND "vcur_prt~2" IS NOT NULL THEN
+      CASE
+        WHEN posted_speed > (regexp_match("vcur_prt~2", '(\d+)'))[1]::numeric THEN speed_source
+        WHEN posted_speed < (regexp_match("vcur_prt~2", '(\d+)'))[1]::numeric THEN 'model'
+        ELSE speed_source  -- When equal, prefer DOT source
+      END
     WHEN posted_speed IS NOT NULL THEN speed_source
-    WHEN "vcur_prt~2" IS NOT NULL THEN 'original'
+    WHEN "vcur_prt~2" IS NOT NULL THEN 'model'
     ELSE NULL
   END as final_speed_source
 FROM output.model_network_with_speed;
