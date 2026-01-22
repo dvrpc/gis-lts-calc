@@ -1,0 +1,13 @@
+row_index,description,min_lanes,max_lanes,min_speed,max_speed,is_residential,no_facility,signed_route,sharrows,bike_lane,buffered,protected,off_road,opposite
+0,No lanes (invalid),0,0,0,999,false,-1,-1,-1,-1,-1,-1,-1,-1
+1,2 lanes residential ≤25mph,1,2,0,25,true,1,1,1,1,1,1,1,-2
+2,2 lanes residential 30mph,1,2,26,65,true,2,2,2,1,1,1,1,-2
+3,2-3 lanes ≤25mph,1,3,0,25,false,2,2,2,1,1,1,1,-2
+4,4-5 lanes ≤25mph,4,5,0,25,false,3,3,3,2,2,1,1,-2
+5,2-3 lanes 30mph,1,3,26,34,false,3,3,3,2,2,1,1,-2
+6,6+ lanes ≤25mph,6,999,0,25,false,4,4,4,3,2,2,1,-2
+7,4-5 lanes 30mph,4,5,26,34,false,4,4,4,3,2,2,1,-2
+8,6+ lanes 30mph,6,999,26,34,false,4,4,4,3,2,2,1,-2
+9,2-3 lanes 35+mph,1,3,35,999,false,4,4,4,3,3,2,1,-2
+10,4-5 lanes 35+mph,4,5,35,999,false,4,4,4,3,3,2,1,-2
+11,6+ lanes 35+mph,6,999,35,999,false,4,4,4,4,3,3,1,-2

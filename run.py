@@ -19,7 +19,7 @@ from data_loader import (
 load_dotenv()
 
 
-def create_njdot_speed_geometries(sql_file="njdot_speed_to_geometry.sql"):
+def create_njdot_speed_geometries(sql_file="sql/njdot_speed_to_geometry.sql"):
     """Create NJDOT speed geometries materialized view."""
     print("\n" + "="*60)
     print("STEP 3A: Creating NJDOT Speed Geometries")
@@ -60,7 +60,7 @@ def create_njdot_speed_geometries(sql_file="njdot_speed_to_geometry.sql"):
     print(f"\nNJDOT speed geometries created successfully!")
 
 
-def run_conflation(sql_file="conflate_speed_data.sql"):
+def run_conflation(sql_file="sql/conflate_speed_data.sql"):
     """Run the conflation SQL script."""
     print("\n" + "="*60)
     print("STEP 3B: Running Speed Data Conflation")
@@ -102,7 +102,7 @@ def run_conflation(sql_file="conflate_speed_data.sql"):
     print(f"\nConflation completed successfully!")
 
 
-def calculate_lts(sql_file="calculate_lts.sql"):
+def calculate_lts(sql_file="sql/calculate_lts.sql"):
     """Calculate Level of Traffic Stress."""
     print("\n" + "="*60)
     print("STEP 4: Calculating Level of Traffic Stress (LTS)")
@@ -183,19 +183,19 @@ def main():
     print("="*60)
 
     try:
-        setup_database()
+        # setup_database()
 
-        load_penndot_roads()
+        # load_penndot_roads()
 
-        load_njdot_roads()
+        # load_njdot_roads()
 
-        load_njdot_speed_data()
+        # load_njdot_speed_data()
 
-        load_network()
+        # load_network()
 
-        create_njdot_speed_geometries()
+        # create_njdot_speed_geometries()
 
-        run_conflation()
+        # run_conflation()
 
         calculate_lts()
 

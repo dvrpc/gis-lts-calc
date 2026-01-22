@@ -42,7 +42,12 @@ NETWORK_SHAPEFILE=input/bike_network_dec1_2025_link
 
 3. Place your model network shapefile in the `input/` directory and update `NETWORK_SHAPEFILE` in `.env`
 
-4. Download NJDOT speed data:
+4. Copy the lookup tables:
+```bash
+cp -r lookups.example/ lookups/
+```
+
+5. Download NJDOT speed data:
    - Visit https://njsld.org/NJDOT/SLD/DataBrowser/Speed
    - Click the Export button to download as CSV
    - Save the file as `input/Speed.csv`
@@ -78,11 +83,40 @@ Contains all original bike network fields plus:
 ## Files
 
 - `run.py` - Main workflow script
-- `conflate_speed_data.sql` - Spatial conflation logic
-- `calculate_lts.sql` - LTS calculation using DVRPC methodology
+- `sql/` - SQL scripts
+  - `conflate_speed_data.sql` - conflate DOT speed
+  - `calculate_lts.sql` - LTS calculation using DVRPC methodology
+  - `njdot_speed_to_geometry.sql` - NJDOT speed csv geometry mapping
+- `lookups/` - Lookup tables for LTS calculation (gitignored, copy from `lookups.example/`)
+- `lookups.example/` - Example lookup tables (tracked in git)
 - `old_lts.py` - Reference: Original LTS methodology from Visum
 - `requirements.txt` - Python dependencies
 - `.env` - Database configuration (create this)
+
+## Customizing LTS Scoring
+
+The LTS calculation uses two lookup tables in the `lookups/` folder that can be adjusted to modify scoring:
+
+### Setup
+
+Copy the example lookup files to create your local versions:
+```bash
+cp -r lookups.example/ lookups/
+```
+
+### lts_lookup.csv
+
+This table defines the LTS score for each combination of road characteristics and bike facility type. Each row specifies:
+- Lane count ranges (`min_lanes`, `max_lanes`)
+- Speed ranges (`min_speed`, `max_speed`)
+- Whether the rule applies to residential roads (`is_residential`)
+- LTS scores (1-4) for each bike facility type
+
+You can adjust the LTS values in the facility columns to change how different road/facility combinations are scored.
+
+### bike_facility_lookup.csv
+
+This table maps bike facility codes from your network data to the column names used in `lts_lookup.csv`. Modify this if your network uses different facility codes or if you want to reclassify certain facility types.
 
 ## Bike Facility Codes
 

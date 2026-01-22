@@ -1,0 +1,9 @@
+facility_code,facility_name,column_name
+0,No Facility,no_facility
+5,Signed Bike Route,signed_route
+1,Sharrows,sharrows
+2,Bike Lane,bike_lane
+3,Buffered Bike Lane,buffered
+6,Protected Bike Lane,protected
+4,Multi-use Trail / Off-Road,off_road
+9,Opposite Direction One-Way,opposite
