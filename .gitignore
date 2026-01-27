@@ -11,3 +11,6 @@ venv/
 *.prj
 *.cpg
 *.ctf
+
+# Lookup tables (customizable - copy from lookups.example/)
+lookups/
